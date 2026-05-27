@@ -1,0 +1,12 @@
+jax
+numpy
+matplotlib
+seaborn
+pandas
+tqdm
+jax_tqdm
+optax
+dm-haiku
+dill
+blackjax
+jupyter

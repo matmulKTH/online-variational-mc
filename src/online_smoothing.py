@@ -92,11 +92,12 @@ class OnlineVariationalAdditiveSmoothing:
         
         def _step(carry, x):
             t, key_t, strided_ys = x
-            input_t = {'t':t, 
-                       'key':key_t, 
-                       'T': T, 
-                       'ys_bptt':strided_ys, 
-                       'phi':phi}            
+            input_t = {'t':t,
+                       'key':key_t,
+                       'T': T,
+                       'ys_bptt':strided_ys,
+                       'mask': jnp.ones(strided_ys.shape[:-1] + (1,)),
+                       'phi':phi}
             carry['theta'] = theta
             carry_t, output_t = self.step(carry, input_t)
             return carry_t, output_t
@@ -226,13 +227,14 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
 
     theta:HMM.Params = p.format_params(unformatted_theta_0,precompute=['prec'])
 
-    
+    mask_0 = jnp.squeeze(input_0['mask'][-1])
+
     def _log_l_0(x_0,unformatted_model_params):
 
         model_params = p.format_params(unformatted_model_params,precompute=['prec'])
-        
+
         return p.prior_dist.logpdf(x_0, model_params.prior) \
-            + p.emission_kernel.logpdf(y_0, x_0, model_params.emission)
+            + mask_0 * p.emission_kernel.logpdf(y_0, x_0, model_params.emission)
     
     
     
@@ -244,8 +246,8 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     
     def _h(x_0):
         return p.prior_dist.logpdf(x_0, theta.prior) \
-            + p.emission_kernel.logpdf(y_0, x_0, theta.emission)
-    
+            + mask_0 * p.emission_kernel.logpdf(y_0, x_0, theta.emission)
+
     H_0 = jax.vmap(_h)(x_0)
 
     F_0 = jax.tree.map(lambda x: jnp.zeros_like(x), 
@@ -287,8 +289,9 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
 
     ys_for_bptt = input_t['ys_bptt']
     y_t = ys_for_bptt[-1]
-    
-    
+    mask_t = jnp.squeeze(input_t['mask'][-1])
+
+
     x_tm1, base_s_tm1, s_tm1, stats_tm1, theta_true = carry_tm1['x'], carry_tm1['base_s'], carry_tm1['s'], carry_tm1['stats'], carry_tm1['theta_true']
 
     theta_true = p.format_params(jax.lax.stop_gradient(unformatted_theta_t),precompute=['prec'])
@@ -349,7 +352,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         theta = p.format_params(unformatted_theta,precompute=['prec'])
 
         return (p.transition_kernel.logpdf(x_t, x_tm1,theta.transition) \
-            + p.emission_kernel.logpdf(y_t, x_t, theta.emission))
+            + mask_t * p.emission_kernel.logpdf(y_t, x_t, theta.emission))
             
     
         
@@ -373,7 +376,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
 
         def _h(x_tm1, log_q_tm1_t):
             return p.transition_kernel.logpdf(x_t, x_tm1, theta_true.transition) \
-                + p.emission_kernel.logpdf(y_t, x_t, theta_true.emission) - log_q_tm1_t
+                + mask_t * p.emission_kernel.logpdf(y_t, x_t, theta_true.emission) - log_q_tm1_t
             
         _vmaped_h = jax.vmap(_h, in_axes=(0,0))
         

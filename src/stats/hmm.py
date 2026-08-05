@@ -37,9 +37,17 @@ def get_generative_model(args, key_for_random_params = None):
             p = NonLinearHMM.chaotic_rnn_with_nonlinear_emission(args)
         else: 
             p = NonLinearHMM.chaotic_rnn(args)
-    elif args.model == 'linear_transition_with_nonlinear_emission': 
+    elif args.model == 'linear_transition_with_nonlinear_emission':
         p = NonLinearHMM.linear_transition_with_nonlinear_emission(args) # specify the structure of the true model
-    
+    elif args.model == 'real_data_hmm':
+        from src.stats.real_data_hmm import build_nn_hmm
+        p = build_nn_hmm(state_dim=args.state_dim,
+                          obs_dim=args.obs_dim,
+                          hidden=getattr(args, 'hidden', (64, 64)),
+                          act=getattr(args, 'act', 'tanh'),
+                          num_particles=args.num_particles,
+                          num_smooth_particles=args.num_smooth_particles)
+
     else:
         raise NotImplementedError
     

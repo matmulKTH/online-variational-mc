@@ -42,7 +42,31 @@ class Maps:
                         activation=nn.relu)
 
         return net(input)
-    
+
+    @staticmethod
+    def residual_neural_map(input, layers, slope, out_dim):
+        """MLP with a residual (skip) connection, used for the real-data HMM's
+        transition map to keep the dynamics close to the identity at init."""
+        activation_fn = getattr(nn, slope) if isinstance(slope, str) else nn.relu
+
+        hidden_net = hk.nets.MLP(layers,
+                                 activate_final=True,
+                                 activation=activation_fn,
+                                 w_init=hk.initializers.VarianceScaling(1.0, 'fan_avg', 'uniform'),
+                                 name="residual_body")
+
+        final_layer = hk.Linear(out_dim,
+                                w_init=hk.initializers.UniformScaling(1e-4),
+                                b_init=hk.initializers.Constant(0.0),
+                                name="residual_head")
+
+        delta = final_layer(hidden_net(input))
+
+        if input.shape[-1] == out_dim:
+            return input + delta
+
+        return delta
+
     @staticmethod
     def stochastic_vol_map(x, out_dim):
         linear_map = hk.Linear(out_dim, 

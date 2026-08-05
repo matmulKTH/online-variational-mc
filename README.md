@@ -6,7 +6,7 @@ Reference implementation of **RMCVI (Recursive Monte Carlo Variational Inference
 > M. Chagneux, M. Müller, P. Gloaguen, S. Le Corff, J. Olsson
 > ICML 2026.
 
-This repository contains the JAX implementation of RMCVI together with reproducible notebooks for the linear-Gaussian and chaotic-RNN experiments of the paper.
+This repository contains the JAX implementation of RMCVI together with reproducible notebooks for the linear-Gaussian, chaotic-RNN and real-data (air quality) experiments of the paper.
 
 ## Installation
 
@@ -41,32 +41,32 @@ pip install -r requirements.txt
 
 ```
 .
-├── src/                     RMCVI implementation
-│   ├── online_smoothing.py    main online algorithm (Algorithm 2 / 3)
-│   ├── offline_smoothing.py   offline variants
-│   ├── training.py            generic training loop
-│   ├── training_lg.py         linear-Gaussian training loop
-│   ├── stats/                 HMM, Kalman, kernels
-│   ├── variational/           variational families and inference nets
-│   └── utils/                 miscellaneous helpers
-├── test_linG.ipynb          linear-Gaussian experiment (Section 6.1)
-├── test_cnn.ipynb           chaotic-RNN experiment (Section 6.2)
-└── data/crnn/               chaotic-RNN reference data
+├── src/                          RMCVI implementation
+│   ├── online_smoothing.py         online ELBO and score-gradient estimator (Algorithm 2 / 3)
+│   ├── training.py                 training loop (SVITrainer), shared by all 3 experiments
+│   ├── stats/                      HMM, Kalman, kernels, real-data HMM
+│   ├── variational/                variational families and inference nets
+│   └── utils/                      miscellaneous helpers, real-data loading
+├── data/AirQualityUCI.csv        UCI Air Quality dataset (real-data experiment)
+├── linear_gaussian.ipynb         linear-Gaussian experiment (Section 6.1)
+├── chaotic_rnn.ipynb             chaotic-RNN experiment (Section 6.2)
+└── real_data_air_quality.ipynb   real-data air-quality experiment
 ```
+
+The three experiments share a single `SVITrainer` / `online_smoothing.py` implementation; experiment-specific behavior (which generative model, which parameter-recovery metric, whether observations are masked) is selected via constructor arguments rather than separate copies of the code.
 
 ## Reproducing the experiments
 
-The two notebooks at the root are self-contained and run end-to-end.
+The three notebooks at the root are self-contained and run end-to-end.
 
-- `test_linG.ipynb` — RMCVI on the linear-Gaussian SSM (Section 6.1).
-- `test_cnn.ipynb` — RMCVI on the chaotic recurrent neural network (Section 6.2).
+- `linear_gaussian.ipynb` — RMCVI on the linear-Gaussian SSM (Section 6.1).
+- `chaotic_rnn.ipynb` — RMCVI on the chaotic recurrent neural network (Section 6.2).
+- `real_data_air_quality.ipynb` — RMCVI on the UCI Air Quality dataset, including an ESS diagnostic, a cumulative-RMSE comparison against an online LSTM baseline, and a demonstration of smoothing through a simulated sensor outage.
 
 ## ELBO and training modes
 
 Several ELBO computation modes are exposed via the `elbo_mode` argument:
 
-- `closed_form` — analytical ELBO recursions for linear-Gaussian models (offline only).
-- `autodiff_on_batch` — unbiased offline ELBO via i.i.d. trajectories from the variational backward kernels.
 - `score,resampling,bptt_depth_2` — online ELBO and gradient using the score-function estimator with resampling and truncated backpropagation (depth 2). This is the main setting used in the paper. Removing `resampling` gives heavier updates with similar performance.
 - `score,truncated,resampling,bptt_depth_2` — non-amortized setting with $G_{t-1} = 0$ (see Appendix).
 

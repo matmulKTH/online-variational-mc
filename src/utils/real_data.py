@@ -121,6 +121,7 @@ def generate_sequences(trainer,
 
     formatted_theta = p.format_params(theta_params)
     em_params = formatted_theta.emission
+    ar_emission = getattr(p, 'ar_emission', False)
 
     y_gen_list = []
     mses = []
@@ -137,15 +138,46 @@ def generate_sequences(trainer,
             x_path, _ = p.sample_seq(sub1, theta_params, T)
             y_seq = None
 
-        def decode_one(x_t, k):
-            gp = p.emission_kernel.map(x_t, em_params)
-            if sample_emission:
-                return p.emission_kernel.sample(k, x_t, em_params)
-            else:
-                return gp.mean
-
         keys = jax.random.split(sub, T)
-        y_hat = jax.vmap(decode_one)(x_path, keys)  # (T, D)
+
+        if not ar_emission:
+            def decode_one(x_t, k):
+                gp = p.emission_kernel.map(x_t, em_params)
+                if sample_emission:
+                    return p.emission_kernel.sample(k, x_t, em_params)
+                else:
+                    return gp.mean
+
+            y_hat = jax.vmap(decode_one)(x_path, keys)  # (T, D)
+
+        elif use_vamp:
+            # Teacher forcing: condition each step on the true previous
+            # observation, since y_seq is fully known here.
+            y_prev_seq = jnp.concatenate([jnp.zeros_like(y_seq[:1]), y_seq[:-1]], axis=0)
+
+            def decode_one(x_t, y_prev, k):
+                emit_input = jnp.concatenate([x_t, y_prev], axis=-1)
+                gp = p.emission_kernel.map(emit_input, em_params)
+                if sample_emission:
+                    return p.emission_kernel.sample(k, emit_input, em_params)
+                else:
+                    return gp.mean
+
+            y_hat = jax.vmap(decode_one)(x_path, y_prev_seq, keys)  # (T, D)
+
+        else:
+            # No ground truth to condition on: generate autoregressively,
+            # feeding each generated y_t back in as y_{t-1} for the next step.
+            def step(y_prev, inputs):
+                x_t, k = inputs
+                emit_input = jnp.concatenate([x_t, y_prev], axis=-1)
+                if sample_emission:
+                    y_t = p.emission_kernel.sample(k, emit_input, em_params)
+                else:
+                    y_t = p.emission_kernel.map(emit_input, em_params).mean
+                return y_t, y_t
+
+            _, y_hat = jax.lax.scan(step, jnp.zeros((D,)), (x_path, keys))  # (T, D)
 
         if use_vamp:
             mse = jnp.mean((y_hat - y_seq)**2)

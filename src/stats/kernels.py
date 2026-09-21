@@ -32,14 +32,21 @@ class Maps:
     @staticmethod
     def neural_map(input, layers, slope, out_dim):
 
-        net = hk.nets.MLP((*layers, out_dim), 
-                        activate_final=True, 
+        # activate_final=False (the default): only the hidden layers go through
+        # the activation. Activating the final layer too would clip the output
+        # (e.g. to non-negative under ReLU), which breaks any use of this map
+        # as an unconstrained mean (e.g. Gaussian emission mean on
+        # zero-centered, normalized data).
+        activation_fn = getattr(nn, slope) if isinstance(slope, str) else nn.relu
+
+        net = hk.nets.MLP((*layers, out_dim),
+                        activate_final=False,
                         w_init=hk.initializers.VarianceScaling(
-                                                            1.0, 
-                                                            'fan_avg', 
+                                                            1.0,
+                                                            'fan_avg',
                                                             'uniform'),
-                        b_init=hk.initializers.RandomNormal(),
-                        activation=nn.relu)
+                        b_init=hk.initializers.Constant(0.0),
+                        activation=activation_fn)
 
         return net(input)
 
@@ -151,42 +158,17 @@ class Maps:
         else: 
             return cls.LinearMapParams(w=w)
 
-    # @classmethod
-    # def linear_map_format_params(cls, params, conditionning_func, d):
-
-    #     w = conditionning_func(params.w, d)
-        
-    #     if not hasattr(params, 'b'):
-    #         b = jnp.zeros((d,))
-    #     else: 
-    #         b = params.b
-
-    #     return cls.LinearMapParams(w,b)
-    
     @classmethod
     def linear_map_format_params(cls, params, conditionning_func, d):
-        w_raw = params.w
-        # read kernel-specific bounds if provided
-        if hasattr(params, 'range_params'):
-            lo, hi = params.range_params
+
+        w = conditionning_func(params.w, d)
+
+        if not hasattr(params, 'b'):
+            b = jnp.zeros((d,))
         else:
-            lo, hi = 0.4, 1.1  # safe default (e.g., for transitions)
-    
-        def _squash(x, lo, hi):
-            return lo + (hi - lo) * jax.nn.sigmoid(x)
-    
-        if w_raw.ndim == 1:
-            w_bounded = _squash(w_raw, lo, hi)         # diagonal vector bounded to [lo, hi]
-        else:
-            w_bounded = w_raw
-    
-        w = conditionning_func(w_bounded, d)
-        b = params.b if hasattr(params, 'b') else jnp.zeros((d,))
-        # keep the range on the object (handy if you ever re-format)
-        out = cls.LinearMapParams(w, b)
-        if hasattr(params, 'range_params'):
-            out.range_params = params.range_params
-        return out
+            b = params.b
+
+        return cls.LinearMapParams(w,b)
 
 
 

@@ -229,12 +229,16 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
 
     mask_0 = jnp.squeeze(input_0['mask'][-1])
 
+    # Autoregressive emission: no y_{-1} exists yet at t=0, so use zeros.
+    y_minus_1 = jnp.zeros_like(y_0)
+
     def _log_l_0(x_0,unformatted_model_params):
 
         model_params = p.format_params(unformatted_model_params,precompute=['prec'])
+        emit_input_0 = jnp.concatenate([x_0, y_minus_1], axis=-1) if getattr(p, 'ar_emission', False) else x_0
 
         return p.prior_dist.logpdf(x_0, model_params.prior) \
-            + mask_0 * p.emission_kernel.logpdf(y_0, x_0, model_params.emission)
+            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, model_params.emission)
     
     
     
@@ -245,8 +249,9 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     
     
     def _h(x_0):
+        emit_input_0 = jnp.concatenate([x_0, y_minus_1], axis=-1) if getattr(p, 'ar_emission', False) else x_0
         return p.prior_dist.logpdf(x_0, theta.prior) \
-            + mask_0 * p.emission_kernel.logpdf(y_0, x_0, theta.emission)
+            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, theta.emission)
 
     H_0 = jax.vmap(_h)(x_0)
 
@@ -290,6 +295,10 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
     ys_for_bptt = input_t['ys_bptt']
     y_t = ys_for_bptt[-1]
     mask_t = jnp.squeeze(input_t['mask'][-1])
+
+    # Autoregressive emission: y_{t-1} comes from the bptt window (already
+    # carries >=2 observations whenever ar_emission is used with bptt_depth>=2).
+    y_tm1 = ys_for_bptt[-2] if bptt_depth >= 2 else jnp.zeros_like(y_t)
 
 
     x_tm1, base_s_tm1, s_tm1, stats_tm1, theta_true = carry_tm1['x'], carry_tm1['base_s'], carry_tm1['s'], carry_tm1['stats'], carry_tm1['theta_true']
@@ -350,9 +359,10 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
     
     def _log_l_t(unformatted_theta,x_tm1,x_t):
         theta = p.format_params(unformatted_theta,precompute=['prec'])
+        emit_input_t = jnp.concatenate([x_t, y_tm1], axis=-1) if getattr(p, 'ar_emission', False) else x_t
 
         return (p.transition_kernel.logpdf(x_t, x_tm1,theta.transition) \
-            + mask_t * p.emission_kernel.logpdf(y_t, x_t, theta.emission))
+            + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta.emission))
             
     
         
@@ -375,8 +385,9 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         
 
         def _h(x_tm1, log_q_tm1_t):
+            emit_input_t = jnp.concatenate([x_t, y_tm1], axis=-1) if getattr(p, 'ar_emission', False) else x_t
             return p.transition_kernel.logpdf(x_t, x_tm1, theta_true.transition) \
-                + mask_t * p.emission_kernel.logpdf(y_t, x_t, theta_true.emission) - log_q_tm1_t
+                + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta_true.emission) - log_q_tm1_t
             
         _vmaped_h = jax.vmap(_h, in_axes=(0,0))
         

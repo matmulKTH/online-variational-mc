@@ -104,9 +104,19 @@ class Scale:
 
     @staticmethod
     def get_random(key, dim, parametrization):
+        # Small-and-positive init range: a wide symmetric range like [-1, 1]
+        # can draw a negative raw value, which for e.g. 'cov_chol' is a
+        # nonsensical negative std/Cholesky entry. In a single-pass online
+        # algorithm (num_epochs=1) a bad initial noise scale can derail the
+        # whole run with no later epoch to recover in.
+        if parametrization == 'log_std':
+            minval, maxval = -3.0, -2.0  # exp(.) in ~[0.05, 0.14]
+        elif parametrization == 'cov_chol':
+            minval, maxval = 0.05, 1.0
+        else:
+            minval, maxval = 0.01, 0.1
 
-        scale = random.uniform(key, shape=(dim,), minval=-1, maxval=1)
-
+        scale = random.uniform(key, shape=(dim,), minval=minval, maxval=maxval)
 
         return {parametrization:scale}
 
@@ -234,9 +244,14 @@ class Gaussian:
     
     @staticmethod
     def logpdf(x, params):
-        if params.scale.cov.ndim == 1: 
-            return jax.vmap(stats.norm.logpdf)(x, params.mean, params.scale.cov_chol).sum()
-        return stats.multivariate_normal.logpdf(x, params.mean, params.scale.cov)
+        # Floor the scale so a collapsed (near-zero) learned variance doesn't
+        # blow up logpdf / gradients; jitter the full covariance for the same
+        # reason (also guards against a near-singular matrix).
+        if params.scale.cov.ndim == 1:
+            safe_sigma = jnp.maximum(params.scale.cov_chol, 1e-2)
+            return jax.vmap(stats.norm.logpdf)(x, params.mean, safe_sigma).sum()
+        safe_cov = params.scale.cov + 1e-4 * jnp.eye(params.scale.cov.shape[0])
+        return stats.multivariate_normal.logpdf(x, params.mean, safe_cov)
     
     @staticmethod
     def pdf(x, params):

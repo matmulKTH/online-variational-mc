@@ -44,9 +44,12 @@ def get_generative_model(args, key_for_random_params = None):
         p = build_nn_hmm(state_dim=args.state_dim,
                           obs_dim=args.obs_dim,
                           hidden=getattr(args, 'hidden', (64, 64)),
+                          hidden_transition=getattr(args, 'hidden_transition', None),
+                          hidden_emission=getattr(args, 'hidden_emission', None),
                           act=getattr(args, 'act', 'tanh'),
                           num_particles=args.num_particles,
-                          num_smooth_particles=args.num_smooth_particles)
+                          num_smooth_particles=args.num_smooth_particles,
+                          ar_emission=getattr(args, 'ar_emission', False))
 
     else:
         raise NotImplementedError
@@ -463,23 +466,30 @@ class NonLinearHMM(HMM):
                             num_particles = args.num_particles, 
                             num_smooth_particles=args.num_smooth_particles)
         
-    def __init__(self, 
-                state_dim, 
-                obs_dim, 
+    def __init__(self,
+                state_dim,
+                obs_dim,
                 transition_kernel_def,
                 emission_kernel_def,
                 prior_dist = Gaussian,
-                num_particles=None, 
-                num_smooth_particles=None):
-                
+                num_particles=None,
+                num_smooth_particles=None,
+                ar_emission=False):
+
         self.num_particles = num_particles
         self.num_smooth_particles = num_smooth_particles
+        self.ar_emission = ar_emission
 
-        HMM.__init__(self, 
-                    state_dim, 
-                    obs_dim, 
-                    transition_kernel_type = lambda state_dim: ParametricKernel(state_dim, state_dim, transition_kernel_def['map'], transition_kernel_def['noise_dist']), 
-                    emission_kernel_type  = lambda state_dim, obs_dim:ParametricKernel(state_dim, obs_dim, emission_kernel_def['map'], emission_kernel_def['noise_dist']),
+        # Autoregressive emission: p(y_t | x_t, y_{t-1}) instead of p(y_t | x_t).
+        # The emission map then takes the concatenation [x_t, y_{t-1}] as input,
+        # so its declared in_dim needs to grow accordingly.
+        emission_in_dim = (lambda s_dim: s_dim + obs_dim if ar_emission else s_dim)
+
+        HMM.__init__(self,
+                    state_dim,
+                    obs_dim,
+                    transition_kernel_type = lambda state_dim: ParametricKernel(state_dim, state_dim, transition_kernel_def['map'], transition_kernel_def['noise_dist']),
+                    emission_kernel_type  = lambda state_dim, obs_dim:ParametricKernel(emission_in_dim(state_dim), obs_dim, emission_kernel_def['map'], emission_kernel_def['noise_dist']),
                     prior_dist = prior_dist)
 
         self.smc = SMC(self.transition_kernel, 

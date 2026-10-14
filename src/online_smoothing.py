@@ -496,16 +496,16 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
                 
                 
                 
-                num_back_idx = 50
+                num_back_idx = 100
 
                 
                 
-                backwd_indices = jax.random.choice(key_resampling, 
-                                                   a=num_samples, 
-                                                   p=normalizer(log_w_t), 
-                                                   shape=(num_back_idx,))
+                #backwd_indices = jax.random.choice(key_resampling, 
+                #                                   a=num_samples, 
+                #                                   p=normalizer(log_w_t), 
+                #                                   shape=(num_back_idx,))
                 
-#                backwd_indices = stratified_indices(key_resampling,normalizer(log_w_t),num_back_idx)
+                backwd_indices = stratified_indices(key_resampling,normalizer(log_w_t),num_back_idx)
             
             
             

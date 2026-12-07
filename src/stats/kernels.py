@@ -159,9 +159,13 @@ class Maps:
             return cls.LinearMapParams(w=w)
 
     @classmethod
-    def linear_map_format_params(cls, params, conditionning_func, d):
+    def linear_map_format_params(cls, params, conditionning_func, d, diagonal_bounds=None):
 
-        w = conditionning_func(params.w, d)
+        w = params.w
+        if diagonal_bounds is not None:
+            low, high = diagonal_bounds
+            w = low + (high - low) * nn.sigmoid(w)
+        w = conditionning_func(w, d)
 
         if not hasattr(params, 'b'):
             b = jnp.zeros((d,))
@@ -178,12 +182,13 @@ class ParametricKernel:
 
     @staticmethod
     def linear_gaussian(matrix_conditonning, bias, range_params,
-                        positive_diagonal=False):
+                        positive_diagonal=False, diagonal_bounds=None):
         transition_kernel_def = {'map_type':'linear',
                         'map_info' : {'conditionning': matrix_conditonning, 
                                     'bias': bias,
                                     'range_params':range_params,
-                                    'positive_diagonal': positive_diagonal}}
+                                    'positive_diagonal': positive_diagonal,
+                                    'diagonal_bounds': diagonal_bounds}}
         return lambda in_dim, out_dim: ParametricKernel(in_dim, out_dim, transition_kernel_def)
                                                                  
     def __init__(self,
@@ -216,8 +221,11 @@ class ParametricKernel:
 
             map_info = map_def['map_info']
             positive_diagonal = map_info.get('positive_diagonal', False)
+            diagonal_bounds = map_info.get('diagonal_bounds')
             if positive_diagonal and map_info['conditionning'] != 'diagonal':
                 raise ValueError('positive_diagonal requires diagonal conditioning')
+            if diagonal_bounds is not None and (positive_diagonal or map_info['conditionning'] != 'diagonal'):
+                raise ValueError('diagonal_bounds requires diagonal conditioning without positive_diagonal')
 
             init_map_params = partial(Maps.linear_map_init_params, out_dim=out_dim, 
                                     conditionning=map_info['conditionning'], 
@@ -247,7 +255,8 @@ class ParametricKernel:
                 get_random_map_params = lambda key: init_map_params(key, jnp.empty((self.in_dim,)))
                 format_map_params = partial(Maps.linear_map_format_params, 
                                             conditionning_func=_conditionnings[map_info['conditionning']],
-                                            d=self.out_dim)
+                                            d=self.out_dim,
+                                            diagonal_bounds=diagonal_bounds)
 
         elif self.map_type == 'nonlinear_analytical':
             apply_map = lambda params, input: (Maps.nonlinear_map_apply(params.map, input), params.noise)
@@ -297,9 +306,8 @@ class ParametricKernel:
         self._apply_map = apply_map 
         self._get_random_map_params = get_random_map_params
         self._format_map_params = format_map_params 
-        self._get_random_noise_params = lambda key: noise_dist.get_random_noise_params(
-                                                        key, 
-                                                        self.out_dim)
+        self._get_random_noise_params = lambda key, **options: noise_dist.get_random_noise_params(
+            key, self.out_dim, **options)
 
     def map(self, x, params):
         mean, scale = self._apply_map(params, x)
@@ -308,19 +316,19 @@ class ParametricKernel:
     def sample(self, key, x, params):
         return self.noise_dist.sample(key, self.map(x, params))
 
-    def logpdf(self, y, x, params):
-        return self.noise_dist.logpdf(y, self.map(x, params))
+    def logpdf(self, y, x, params, **noise_options):
+        return self.noise_dist.logpdf(y, self.map(x, params), **noise_options)
     
     def pdf(self, y, x, params):
         return self.noise_dist.pdf(y, self.map(x, params))
         
-    def get_random_params(self, key):
+    def get_random_params(self, key, **noise_init_options):
         if self.inhomogeneous:
             return self._get_random_map_params(key)
         else:
             key, subkey = random.split(key, 2)
             return self.Params(self._get_random_map_params(key), 
-                               self._get_random_noise_params(subkey))
+                               self._get_random_noise_params(subkey, **noise_init_options))
 
     def format_params(self, params, precompute=[]):
         return self.Params(

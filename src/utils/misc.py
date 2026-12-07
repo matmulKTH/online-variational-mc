@@ -90,6 +90,23 @@ def get_dummy_keys(key, num_seqs, num_epochs):
     return jnp.empty((num_epochs, num_seqs, 1))
 
 
+def model_learning_rate(optimizer, base_rate, decay, decay_steps):
+    """Return a fixed rate or a Robbins–Monro schedule for model Adam updates."""
+    if optimizer not in ('adam', 'robbin_monroe'):
+        raise ValueError("optimizer must be 'adam' or 'robbin_monroe'.")
+    if not 0.5 < decay <= 1.0:
+        raise ValueError('model_lr_decay must be in (0.5, 1.0] for a Robbins–Monro schedule.')
+    if decay_steps <= 0:
+        raise ValueError('model_lr_decay_steps must be positive.')
+    if optimizer == 'adam':
+        return base_rate
+
+    def schedule(step):
+        return base_rate / jnp.power(1.0 + step / decay_steps, decay)
+
+    return schedule
+
+
 ## config routines and model selection
 
 

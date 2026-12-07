@@ -1,6 +1,8 @@
 from src.online_smoothing import *
+from src.online_smoothing_model import OnlineELBOScoreGradients as RealDataELBOScoreGradients
 from src.stats.hmm import *
 from src.variational.sequential_models import *
+from src.utils.misc import model_learning_rate
 from jax.tree_util import tree_flatten,tree_unflatten
 
 import jax
@@ -107,6 +109,7 @@ def mae_maps(true, guess, model):
 
 
 class SVITrainer:
+    """Single-pass streaming trainer for the synthetic and real-data experiments."""
 
     def __init__(self,
                 p:HMM,
@@ -126,7 +129,8 @@ class SVITrainer:
                 elbo_mode='autodiff_on_batch',
                 clip_norm=1.0,
                 model_lr_decay=0.8,
-                model_lr_decay_steps=2500):
+                model_lr_decay_steps=2500,
+                clip_variational_gradients=True):
 
         self.num_epochs = num_epochs
         self.q = q
@@ -135,7 +139,8 @@ class SVITrainer:
         self.p = p
         self.model = model
 
-        theta_star = define_frozen_tree(frozen_params, theta_star, theta_true)
+        reference_params = theta_star if theta_true is None else theta_true
+        theta_star = define_frozen_tree(frozen_params, theta_star, reference_params)
         theta_star = floatize_static(theta_star)
 
         self.theta_star = theta_star
@@ -143,8 +148,8 @@ class SVITrainer:
         self.formatted_theta_star = self.p.format_params(theta_star,
                                                          precompute=['prec'])
 
-        self.theta_true = theta_true
-        self.formatted_theta_true = self.p.format_params(theta_true,
+        self.theta_true = reference_params
+        self.formatted_theta_true = self.p.format_params(reference_params,
                                                          precompute=['prec'])
 
         self.frozen_params = frozen_params
@@ -220,46 +225,27 @@ class SVITrainer:
 
         self.trainable_params = jax.tree.map(lambda x: x == '', self.frozen_params)
 
-        if optimizer not in ('adam', 'robbin_monroe'):
-            raise ValueError("optimizer must be 'adam' or 'robbin_monroe'.")
-        if not 0.5 < model_lr_decay <= 1.0:
-            raise ValueError("model_lr_decay must be in (0.5, 1.0] for a Robbins-Monro schedule.")
-        if model_lr_decay_steps <= 0:
-            raise ValueError("model_lr_decay_steps must be positive.")
         if clip_norm <= 0:
             raise ValueError("clip_norm must be positive.")
 
         # q always uses Adam with its fixed learning rate.
-        phi_tx = optax.chain(
-            optax.clip_by_global_norm(clip_norm),
-            optax.adam(learning_rate),
-        )
+        phi_tx = optax.adam(learning_rate)
+        if clip_variational_gradients:
+            phi_tx = optax.chain(optax.clip_by_global_norm(clip_norm), phi_tx)
         self.optimizer_phi = optax.apply_if_finite(phi_tx, max_consecutive_errors=10)
 
-        #%% Model optimizer
-        steps_per_t   = self.num_grad_steps                 # inner updates per time index
-        T             = self.seq_length
-        E             = self.num_epochs
-        freeze_ratio = 0
-        freeze_until  = int(freeze_ratio * E * T * steps_per_t)
-
+        real_data = model == 'real_data_hmm'
         mdl_lr = float(learning_rate_model if learning_rate_model is not None else learning_rate)
+        model_lr = model_learning_rate(optimizer, mdl_lr, model_lr_decay, model_lr_decay_steps)
+        if not real_data:
+            if not callable(model_lr):
+                model_lr = optax.constant_schedule(model_lr)
+            model_lr = optax.join_schedules(
+                schedules=[optax.constant_schedule(0.0), model_lr], boundaries=[0])
 
-        if optimizer == 'robbin_monroe':
-            model_lr = lambda count: mdl_lr / jnp.power(1.0 + count / model_lr_decay_steps, model_lr_decay)
-        else:
-            model_lr = optax.constant_schedule(mdl_lr)
-
-        theta_lr_sched = optax.join_schedules(
-            schedules=[
-                optax.constant_schedule(0.0),  # warm-up freeze: no θ updates
-                model_lr,                      # fixed or Robbins-Monro model LR
-            ],
-            boundaries=[freeze_until],
-        )
-
-        base_tx = optax.chain(optax.clip_by_global_norm(clip_norm),
-                              optax.adam(theta_lr_sched))
+        base_tx = optax.chain(optax.clip_by_global_norm(clip_norm), optax.adam(model_lr))
+        if real_data:
+            base_tx = optax.apply_if_finite(base_tx, max_consecutive_errors=10)
 
         mask = build_mask(self.theta_star,frozen_params)
 
@@ -276,11 +262,12 @@ class SVITrainer:
         if 'score' in self.elbo_mode:
             print('USING SCORE ELBO.')
             print('Using full gradients.')
-            # This ELBO is in online_smoothing.py
-            self.elbo = OnlineELBOScoreGradients(self.p,
-                                                self.q,
-                                                num_samples=num_samples,
-                                                **self.elbo_options)
+            estimator = RealDataELBOScoreGradients if real_data else OnlineELBOScoreGradients
+            if not real_data:
+                modes = elbo_mode.split(',')
+                self.elbo_options['multinomial_resampling'] = 'multinomial' in modes
+                self.elbo_options['regularize_gaussian'] = 'unregularized_gaussian' not in modes
+            self.elbo = estimator(self.p, self.q, num_samples=num_samples, **self.elbo_options)
 
             def elbo_and_grads_batch(key, ys, params):
                 carry, aux = self.elbo.batch_compute(
@@ -338,6 +325,8 @@ class SVITrainer:
                             'phi':params,
                             'theta':params_model}
 
+                    if real_data:
+                        carry = carry.copy()
                     carry['theta_true'] = self.formatted_theta_true
 
                     new_carry, aux = self.elbo.step(carry,
@@ -345,7 +334,8 @@ class SVITrainer:
 
                     return new_carry, (new_carry, aux)
 
-                key_t, key_tm1 = jax.random.split(key, 2)
+                # The estimators use different key streams in their reference runs.
+                key_t = key if real_data else jax.random.split(key, 2)[0]
                 new_carry, (_, aux) = _step(elbo_carry, (key_t, timesteps[-1], strided_ys[-1], strided_mask[-1]))
 
                 # Here the elbo and grad will be computed from the carry stats
@@ -358,8 +348,9 @@ class SVITrainer:
                     neg_grad = jax.tree.map(lambda x,y: -(x-y), grad_t, grad_tm1)
                     neg_grad_model = jax.tree.map(lambda x,y: -(x-y), grad_model_t, grad_model_tm1)
                 else:
-                    neg_grad = jax.tree.map(lambda x: -x, grad_t)
-                    neg_grad_model = jax.tree.map(lambda x: -x, grad_model_t)
+                    scale = timesteps[-1] + 1 if real_data else 1
+                    neg_grad = jax.tree.map(lambda x: -x / scale, grad_t)
+                    neg_grad_model = jax.tree.map(lambda x: -x / scale, grad_model_t)
 
                 elbo = elbo_t / (timesteps[-1]+1)
                 if not 'recompute' in self.training_mode:
@@ -401,6 +392,7 @@ class SVITrainer:
         opt_state_model = self.optimizer_theta.init(self.theta_star)
 
         ys = data
+        real_data = self.model == 'real_data_hmm'
         if masks is None:
             # A single scalar mask per (seq, timestep), broadcast against all
             # observed features -- matches the shape convention of a real
@@ -442,7 +434,8 @@ class SVITrainer:
 
                 # Variational updates
                 neg_grad = self._extract_params(neg_grad)
-
+                if real_data:
+                    neg_grad = jax.tree.map(jnp.nan_to_num, neg_grad)
                 neg_grad = jax.tree.map(partial(jnp.mean, axis=0), neg_grad)
 
                 updates, opt_state = self.optimizer_phi.update(neg_grad,
@@ -453,6 +446,8 @@ class SVITrainer:
 
                 # Model updates
                 neg_grad_model = self._extract_params(neg_grad_model)
+                if real_data:
+                    neg_grad_model = jax.tree.map(jnp.nan_to_num, neg_grad_model)
                 neg_grad_model = jax.tree.map(partial(jnp.mean, axis=0), neg_grad_model)
 
                 updates_model, opt_state_model = self.optimizer_theta.update(
@@ -475,6 +470,9 @@ class SVITrainer:
                                                         xs=jax.random.split(key,
                                                                             self.num_grad_steps))
 
+            # The air-quality forecasts use the parameters after each observation.
+            if real_data:
+                params, params_model = next_step_params, next_step_params_model
             return (next_step_params,next_step_params_model, opt_state,opt_state_model, elbo_carry), (elbos, aux, params,params_model,mse_value)
 
         # What do we need in this init carry object

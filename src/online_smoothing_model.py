@@ -407,9 +407,34 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     
     return carry, (params_q_0, q.backwd_params_from_states((s_0, s_0), q.format_params(unformatted_phi_0)),dummy_nll)
 """
+
+def _emission_logpdf(kernel, y, x, params, mask):
+    # Keep the existing likelihood for callers that supply a legacy row mask.
+    if mask.size == 1:
+        return kernel.logpdf(y, x, params)
+
+    observed = mask.astype(bool)
+
+    def marginal_logpdf(_):
+        distribution = kernel.map(x, params)
+        residual = jnp.where(observed, y - distribution.mean, 0)
+        covariance = distribution.scale.cov
+
+        # Embed the observed marginal in a fixed-size covariance for JAX.
+        # Each missing dimension contributes a standard normal at zero.
+        identity = jnp.eye(covariance.shape[0], dtype=covariance.dtype)
+        keep = observed[:, None] & observed[None, :]
+        covariance = jnp.where(keep, covariance + 1e-4 * identity, identity)
+        logpdf = jax.scipy.stats.multivariate_normal.logpdf(residual, jnp.zeros_like(residual), covariance)
+        return logpdf + 0.5 * jnp.sum(~observed) * jnp.log(2 * jnp.pi)
+
+    return lax.cond(jnp.all(observed), lambda _: kernel.logpdf(y, x, params), marginal_logpdf, None)
+
+
 def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     
     y_0 = input_0['ys_bptt'][-1]
+    mask_0 = input_0['mask'][-1]
     key_0, unformatted_phi_0, unformatted_theta_0 = input_0['key'], input_0['phi'], input_0['theta']
 
     bptt_depth = kwargs['bptt_depth']
@@ -459,7 +484,7 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
             emit_input = x_0
 
         return p.prior_dist.logpdf(x_0, model_params.prior) \
-            + p.emission_kernel.logpdf(y_0, emit_input, model_params.emission) # <--- Use emit_input
+            + _emission_logpdf(p.emission_kernel, y_0, emit_input, model_params.emission, mask_0)
 
 
     grad_log_l_0 = jax.vmap(jax.grad(_log_l_0, argnums=1), in_axes=(0, None))(x_0, unformatted_theta_0)
@@ -473,7 +498,7 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
             emit_input = x_0
 
         return p.prior_dist.logpdf(x_0, theta.prior) \
-            + p.emission_kernel.logpdf(y_0, emit_input, theta.emission) # <--- Use emit_input
+            + _emission_logpdf(p.emission_kernel, y_0, emit_input, theta.emission, mask_0)
 
 
     H_0 = jax.vmap(_h)(x_0)
@@ -558,7 +583,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
     y_tm1 = ys_for_bptt[-2]
     
     
-    mask_t = jnp.squeeze(input_t['mask'][-1])
+    mask_t = input_t['mask'][-1]
     # This theta is the true value of theta
     x_tm1, base_s_tm1, s_tm1, stats_tm1, theta_true = carry_tm1['x'], carry_tm1['base_s'], carry_tm1['s'], carry_tm1['stats'], carry_tm1['theta_true']
     
@@ -642,7 +667,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         else:
             emit_input = x_t
             
-        log_p_emit  = p.emission_kernel.logpdf(y_t, emit_input, theta_current.emission)
+        log_p_emit = _emission_logpdf(p.emission_kernel, y_t, emit_input, theta_current.emission, mask_t)
 
         
         return log_p_trans + log_p_emit
@@ -684,7 +709,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
             log_p_trans = p.transition_kernel.logpdf(x_t, x_tm1, theta.transition)
             
             # USE emit_input HERE instead of x_t
-            log_p_emit = p.emission_kernel.logpdf(y_t, emit_input, theta.emission)
+            log_p_emit = _emission_logpdf(p.emission_kernel, y_t, emit_input, theta.emission, mask_t)
             
             return log_p_trans + log_p_emit - log_q_tm1_t
         

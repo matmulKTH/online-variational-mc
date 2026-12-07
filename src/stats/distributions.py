@@ -103,7 +103,7 @@ class Scale:
         return str(vars(self))
 
     @staticmethod
-    def get_random(key, dim, parametrization):
+    def get_random(key, dim, parametrization, *, cov_chol_init_range=None):
         # Small-and-positive init range: a wide symmetric range like [-1, 1]
         # can draw a negative raw value, which for e.g. 'cov_chol' is a
         # nonsensical negative std/Cholesky entry. In a single-pass online
@@ -112,8 +112,7 @@ class Scale:
         if parametrization == 'log_std':
             minval, maxval = -3.0, -2.0  # exp(.) in ~[0.05, 0.14]
         elif parametrization == 'cov_chol':
-            minval,maxval = 0.01, 0.3
-            #minval, maxval = -1.0, 1.0 Good for rnn
+            minval, maxval = (0.01, 0.3) if cov_chol_init_range is None else cov_chol_init_range
         else:
             minval, maxval = 0.01, 0.1
 
@@ -244,27 +243,32 @@ class Gaussian:
         return params.mean + params.scale.cov_chol @ random.normal(key, (params.mean.shape[0],))
     
     @staticmethod
-    def logpdf(x, params):
+    def logpdf(x, params, *, regularize=True):
         # Floor the scale so a collapsed (near-zero) learned variance doesn't
         # blow up logpdf / gradients; jitter the full covariance for the same
         # reason (also guards against a near-singular matrix).
         if params.scale.cov.ndim == 1:
-            safe_sigma = jnp.maximum(params.scale.cov_chol, 1e-2)
-            return jax.vmap(stats.norm.logpdf)(x, params.mean, safe_sigma).sum()
-        safe_cov = params.scale.cov + 1e-4 * jnp.eye(params.scale.cov.shape[0])
-        return stats.multivariate_normal.logpdf(x, params.mean, safe_cov)
+            sigma = params.scale.cov_chol
+            if regularize:
+                sigma = jnp.maximum(sigma, 1e-2)
+            return jax.vmap(stats.norm.logpdf)(x, params.mean, sigma).sum()
+        cov = params.scale.cov
+        if regularize:
+            cov = cov + 1e-4 * jnp.eye(cov.shape[0])
+        return stats.multivariate_normal.logpdf(x, params.mean, cov)
     
     @staticmethod
     def pdf(x, params):
         return jnp.exp(Gaussian.logpdf(x, params))
 
     @classmethod
-    def get_random_params(cls, key, dim):
+    def get_random_params(cls, key, dim, *, cov_chol_init_range=None):
         
         subkeys = random.split(key,2)
 
         mean = random.uniform(subkeys[0], shape=(dim,), minval=-1, maxval=1)
-        return cls.Params(mean, Scale.get_random(key, dim, Scale.parametrization))
+        scale = Scale.get_random(key, dim, Scale.parametrization, cov_chol_init_range=cov_chol_init_range)
+        return cls.Params(mean, scale)
 
     @classmethod
     def format_params(cls, params, precompute=[]):
@@ -272,8 +276,9 @@ class Gaussian:
                           scale=Scale.format(params.scale, precompute))
 
     @classmethod
-    def get_random_noise_params(cls, key, dim):
-        return cls.NoiseParams(Scale.get_random(key, dim, Scale.parametrization))
+    def get_random_noise_params(cls, key, dim, *, cov_chol_init_range=None):
+        scale = Scale.get_random(key, dim, Scale.parametrization, cov_chol_init_range=cov_chol_init_range)
+        return cls.NoiseParams(scale)
 
     @classmethod
     def format_noise_params(cls, noise_params, precompute=[]):

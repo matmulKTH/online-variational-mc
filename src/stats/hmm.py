@@ -410,7 +410,8 @@ class NonLinearHMM(HMM):
         emission_kernel_def = {'map':{'map_type':'linear',
                                     'map_info' : {'conditionning': args.emission_matrix_conditionning, 
                                     'bias': args.emission_bias,
-                                    'range_params':args.range_emission_map_params}}, 
+                                    'range_params':args.range_emission_map_params,
+                                    'diagonal_bounds':getattr(args, 'emission_diagonal_bounds', None)}},
                                 'noise_dist':IsotropicStudent}
 
         return NonLinearHMM(args.state_dim, 

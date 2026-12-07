@@ -484,7 +484,8 @@ class JohnsonSmoother:
                     range_transition_map_params,
                     transition_bias,
                     layers, 
-                    anisotropic):
+                    anisotropic,
+                    transition_diagonal_bounds=None):
 
         self.state_dim = state_dim 
         self.obs_dim = obs_dim 
@@ -492,7 +493,8 @@ class JohnsonSmoother:
         self.transition_kernel = ParametricKernel.linear_gaussian(
                                                     matrix_conditonning=transition_matrix_conditionning,
                                                     bias=transition_bias, 
-                                                    range_params=range_transition_map_params)(
+                                                    range_params=range_transition_map_params,
+                                                    diagonal_bounds=transition_diagonal_bounds)(
                                                                                             state_dim, 
                                                                                             state_dim)
 
@@ -502,8 +504,14 @@ class JohnsonSmoother:
     def get_random_params(self, key, params_to_set=None):
         key_prior, key_transition, key_net = random.split(key, 3)                                       
 
-        prior_params = self.prior_dist.get_random_params(key_prior, self.state_dim)
-        transition_params = self.transition_kernel.get_random_params(key_transition)
+        cov_chol_init_range = getattr(params_to_set, 'cov_chol_init_range', None)
+        scale_options = {}
+        if cov_chol_init_range is not None:
+            scale_options['cov_chol_init_range'] = cov_chol_init_range
+        prior_params = self.prior_dist.get_random_params(
+            key_prior, self.state_dim, **scale_options)
+        transition_params = self.transition_kernel.get_random_params(
+            key_transition, **scale_options)
         net_params = self._net.init(key_net, jnp.empty((self.obs_dim,)))
 
         params = JohnsonParams(prior_params, transition_params, net_params)
@@ -546,7 +554,8 @@ class JohnsonBackward(JohnsonSmoother, LinearBackwardSmoother):
             args.range_transition_map_params, 
             args.transition_bias, 
             args.update_layers, 
-            args.anisotropic)
+            args.anisotropic,
+            transition_diagonal_bounds=getattr(args, 'transition_diagonal_bounds', None))
     
     @classmethod
     def from_p(cls, p:HMM, args):
@@ -563,7 +572,8 @@ class JohnsonBackward(JohnsonSmoother, LinearBackwardSmoother):
             range_transition_map_params, 
             transition_bias, 
             update_layers, 
-            anisotropic):
+            anisotropic,
+            transition_diagonal_bounds=None):
 
         JohnsonSmoother.__init__(
                             self, 
@@ -573,7 +583,8 @@ class JohnsonBackward(JohnsonSmoother, LinearBackwardSmoother):
                             range_transition_map_params, 
                             transition_bias, 
                             update_layers, 
-                            anisotropic)
+                            anisotropic,
+                            transition_diagonal_bounds=transition_diagonal_bounds)
         
         LinearBackwardSmoother.__init__(self, 
                                         state_dim)

@@ -148,6 +148,12 @@ def preprocess_for_bptt(obs_seq, bptt_depth, **kwargs):
     return strided_ys 
     
 
+def _gaussian_logpdf_options(distribution, options):
+    if distribution is Gaussian and not options.get('regularize_gaussian', True):
+        return {'regularize': False}
+    return {}
+
+
     
 def init_carry_elbo_score_gradients(unformatted_params,params_model,**kwargs):
 #    print(f"unformat params = {unformatted_params}")
@@ -189,6 +195,9 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     p:HMM = kwargs['p']
     q:BackwardSmoother = kwargs['q']
     num_samples = kwargs['num_samples']
+    filter_options = _gaussian_logpdf_options(q.filt_dist, kwargs)
+    prior_options = _gaussian_logpdf_options(p.prior_dist, kwargs)
+    emission_options = _gaussian_logpdf_options(getattr(p.emission_kernel, "noise_dist", None), kwargs)
 
     def get_state(phi):
         if bptt_depth == 1:
@@ -210,7 +219,7 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
         params_q_t = q.filt_params_from_state(s_0, phi)
         x_t = q.filt_dist.sample(key, params_q_t)
         x_t = jax.lax.stop_gradient(x_t)
-        return q.filt_dist.logpdf(x_t, params_q_t), (x_t, base_s, s_0, params_q_t)
+        return q.filt_dist.logpdf(x_t, params_q_t, **filter_options), (x_t, base_s, s_0, params_q_t)
     
     
         
@@ -237,8 +246,8 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
         model_params = p.format_params(unformatted_model_params,precompute=['prec'])
         emit_input_0 = jnp.concatenate([x_0, y_minus_1], axis=-1) if getattr(p, 'ar_emission', False) else x_0
 
-        return p.prior_dist.logpdf(x_0, model_params.prior) \
-            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, model_params.emission)
+        return p.prior_dist.logpdf(x_0, model_params.prior, **prior_options) \
+            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, model_params.emission, **emission_options)
     
     
     
@@ -250,8 +259,8 @@ def init_elbo_score_gradients(carry_m1, input_0, **kwargs):
     
     def _h(x_0):
         emit_input_0 = jnp.concatenate([x_0, y_minus_1], axis=-1) if getattr(p, 'ar_emission', False) else x_0
-        return p.prior_dist.logpdf(x_0, theta.prior) \
-            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, theta.emission)
+        return p.prior_dist.logpdf(x_0, theta.prior, **prior_options) \
+            + mask_0 * p.emission_kernel.logpdf(y_0, emit_input_0, theta.emission, **emission_options)
 
     H_0 = jax.vmap(_h)(x_0)
 
@@ -289,6 +298,11 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
     bptt_depth = kwargs['bptt_depth']
     mcmc = kwargs['mcmc']
     normalizer = kwargs['normalizer']
+    multinomial = kwargs.get('multinomial_resampling', False)
+    filter_options = _gaussian_logpdf_options(q.filt_dist, kwargs)
+    backward_options = _gaussian_logpdf_options(getattr(q.backwd_kernel, "noise_dist", None), kwargs)
+    transition_options = _gaussian_logpdf_options(getattr(p.transition_kernel, "noise_dist", None), kwargs)
+    emission_options = _gaussian_logpdf_options(getattr(p.emission_kernel, "noise_dist", None), kwargs)
 
     t, T, key_t, unformatted_phi_t,unformatted_theta_t = input_t['t'], input_t['T'], input_t['key'], input_t['phi'],input_t['theta']
 
@@ -333,9 +347,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         _, (s_tm1, s_t) = get_states(phi)
         params_q_tm1_t = q.backwd_params_from_states((s_tm1, s_t), phi)
 
-        log_q_tm1_t = q.backwd_kernel.logpdf(x_tm1, 
-                                             x_t, 
-                                             params_q_tm1_t)
+        log_q_tm1_t = q.backwd_kernel.logpdf(x_tm1, x_t, params_q_tm1_t, **backward_options)
         return log_q_tm1_t, params_q_tm1_t
     
     def _log_q_t(unformatted_phi, key):
@@ -345,7 +357,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         params_q_t = q.filt_params_from_state(s_t, phi)
         x_t = q.filt_dist.sample(key, params_q_t)
         x_t = jax.lax.stop_gradient(x_t)
-        return q.filt_dist.logpdf(x_t, params_q_t), (x_t, base_s_t, s_t, params_q_t)
+        return q.filt_dist.logpdf(x_t, params_q_t, **filter_options), (x_t, base_s_t, s_t, params_q_t)
     
     def _log_q_t_and_dummy_grad(unformatted_phi, key):
         log_q_t, (x_t, base_s_t, s_t, params_q_t) = _log_q_t(unformatted_phi, key)
@@ -361,8 +373,8 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
         theta = p.format_params(unformatted_theta,precompute=['prec'])
         emit_input_t = jnp.concatenate([x_t, y_tm1], axis=-1) if getattr(p, 'ar_emission', False) else x_t
 
-        return (p.transition_kernel.logpdf(x_t, x_tm1,theta.transition) \
-            + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta.emission))
+        return (p.transition_kernel.logpdf(x_t, x_tm1, theta.transition, **transition_options)
+            + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta.emission, **emission_options))
             
     
         
@@ -386,8 +398,9 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
 
         def _h(x_tm1, log_q_tm1_t):
             emit_input_t = jnp.concatenate([x_t, y_tm1], axis=-1) if getattr(p, 'ar_emission', False) else x_t
-            return p.transition_kernel.logpdf(x_t, x_tm1, theta_true.transition) \
-                + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta_true.emission) - log_q_tm1_t
+            return (p.transition_kernel.logpdf(x_t, x_tm1, theta_true.transition, **transition_options)
+                + mask_t * p.emission_kernel.logpdf(y_t, emit_input_t, theta_true.emission, **emission_options)
+                - log_q_tm1_t)
             
         _vmaped_h = jax.vmap(_h, in_axes=(0,0))
         
@@ -460,7 +473,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
             
             
             
-            def stratified_indices(key, w, K):
+            def systematic_indices(key, w, K):
                 # w must be normalized to sum=1
                 cdf = jnp.cumsum(w)
                 u0 = jax.random.uniform(key) / K
@@ -492,25 +505,14 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
                                                 jax.random.split(key_resampling, 3)))[1][1:]
                 
             else:
-                
-                
-                
-                
-                num_back_idx = 25
+                num_backward_samples = 25
+                weights = normalizer(log_w_t)
+                if multinomial:
+                    backwd_indices = jax.random.choice(
+                        key_resampling, a=num_samples, p=weights, shape=(num_backward_samples,))
+                else:
+                    backwd_indices = systematic_indices(key_resampling, weights, num_backward_samples)
 
-                
-                
-                #backwd_indices = jax.random.choice(key_resampling, 
-                #                                   a=num_samples, 
-                #                                   p=normalizer(log_w_t), 
-                #                                   shape=(num_back_idx,))
-                
-                backwd_indices = stratified_indices(key_resampling,normalizer(log_w_t),num_back_idx)
-            
-            
-            
-            
-            
             # Particles and H with backwards indices
             # Shape : backwdxdim
             sub_x_tm1 = x_tm1[backwd_indices]
@@ -531,31 +533,33 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
             control_variate = H_t
 
             
-            # grad for Parameter of var distribution dim: 
-            sub_grad_log_q_tm1_t, _ = jax.vmap(jax.grad(_log_q_tm1_t, has_aux=True),
-                                        in_axes=(None,0,None))(unformatted_phi_t, 
-                                                            sub_x_tm1, 
-                                                            x_t)
-                                                               
-            sub_grad_log_l_t =  jax.vmap(jax.grad(_log_l_t, has_aux=False,allow_int = True),
-                                        in_axes=(None,0,None))(unformatted_theta_t, 
-                                                            sub_x_tm1, 
-                                                            x_t)    
-              
-          
-            
-                                                              
-            F_t = jax.tree.map(lambda F, sub_grad_log_backwd: jax.vmap(lambda F, H, h, grad_log_backwd: F + grad_log_backwd*(H+h-control_variate))(
-                                                                    F[backwd_indices], 
-                                                                    sub_H_tm1,
-                                                                    sub_h_t, 
-                                                                    sub_grad_log_backwd), 
-                                                                    F_tm1, 
-                                                                    sub_grad_log_q_tm1_t)
-            F_t = jax.tree.map(lambda x: jnp.mean(x, axis=0), F_t)
-            
-            
-            
+            centered_reward = sub_H_tm1 + sub_h_t - control_variate
+            if multinomial:
+                # Differentiate the weighted mean to avoid storing a gradient tree per draw.
+                def weighted_backward_logpdf(phi):
+                    values, _ = jax.vmap(_log_q_tm1_t, in_axes=(None, 0, None))(phi, sub_x_tm1, x_t)
+                    return jnp.mean(values * centered_reward)
+
+                backward_grad = jax.grad(weighted_backward_logpdf)(unformatted_phi_t)
+                F_t = jax.tree.map(
+                    lambda previous, gradient: jnp.mean(previous[backwd_indices], axis=0) + gradient,
+                    F_tm1, backward_grad,
+                )
+                sub_grad_log_l_t = jax.vmap(jax.grad(_log_l_t, allow_int=True),
+                                            in_axes=(None, 0, None))(unformatted_theta_t, sub_x_tm1, x_t)
+            else:
+                sub_grad_log_q_tm1_t, _ = jax.vmap(
+                    jax.grad(_log_q_tm1_t, has_aux=True), in_axes=(None, 0, None)
+                )(unformatted_phi_t, sub_x_tm1, x_t)
+                sub_grad_log_l_t = jax.vmap(jax.grad(_log_l_t, allow_int=True),
+                                            in_axes=(None, 0, None))(unformatted_theta_t, sub_x_tm1, x_t)
+                F_t = jax.tree.map(
+                    lambda previous, gradient: jnp.mean(jax.vmap(
+                        lambda value, reward, score: value + score * reward
+                    )(previous[backwd_indices], centered_reward, gradient), axis=0),
+                    F_tm1, sub_grad_log_q_tm1_t,
+                )
+
             G_t = jax.tree.map(lambda G,sub_grad_log_l: jax.vmap(lambda G,grad_log_l: G + grad_log_l)(
                                                             G[backwd_indices],
                                                             sub_grad_log_l),

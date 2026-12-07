@@ -12,7 +12,8 @@ def get_variational_model(args, p=None, key_for_random_params=None):
                 emission_matrix_conditionning = args.emission_matrix_conditionning,
                 range_emission_map_params = args.range_emission_map_params,
                 transition_bias=args.transition_bias, 
-                emission_bias=args.emission_bias)
+                emission_bias=args.emission_bias,
+                positive_emission=getattr(args, 'positive_emission', False))
 
     elif 'neural_backward' in args.model:
         if 'explicit_transition' in args.model:

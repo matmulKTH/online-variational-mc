@@ -31,7 +31,8 @@ def get_generative_model(args, key_for_random_params = None):
                             args.emission_matrix_conditionning,
                             args.range_emission_map_params,
                             args.transition_bias, 
-                            args.emission_bias)
+                            args.emission_bias,
+                            positive_emission=getattr(args, 'positive_emission', False))
     elif 'chaotic_rnn' in args.model or args.model == 'chaotic_rnn':
         if 'nonlinear_emission' in args.model:
             p = NonLinearHMM.chaotic_rnn_with_nonlinear_emission(args)
@@ -214,7 +215,8 @@ class LinearGaussianHMM(HMM, LinearBackwardSmoother):
                 emission_matrix_conditionning = None,
                 range_emission_map_params = (0,1.0),
                 transition_bias=False,
-                emission_bias=False):
+                emission_bias=False,
+                positive_emission=False):
 
         transition_kernel = ParametricKernel.linear_gaussian(transition_matrix_conditionning, 
                                                     transition_bias, 
@@ -226,7 +228,8 @@ class LinearGaussianHMM(HMM, LinearBackwardSmoother):
         # This is if we wanna enforce a diognal conditioning on the emission kernel as well
         emission_kernel = ParametricKernel.linear_gaussian(emission_matrix_conditionning, 
                                                     emission_bias, 
-                                                    range_emission_map_params)
+                                                    range_emission_map_params,
+                                                    positive_diagonal=positive_emission)
 
                          
 

@@ -177,11 +177,13 @@ class ParametricKernel:
     Params = namedtuple('KernelParams', ['map','noise'])
 
     @staticmethod
-    def linear_gaussian(matrix_conditonning, bias, range_params):
+    def linear_gaussian(matrix_conditonning, bias, range_params,
+                        positive_diagonal=False):
         transition_kernel_def = {'map_type':'linear',
                         'map_info' : {'conditionning': matrix_conditonning, 
                                     'bias': bias,
-                                    'range_params':range_params}}
+                                    'range_params':range_params,
+                                    'positive_diagonal': positive_diagonal}}
         return lambda in_dim, out_dim: ParametricKernel(in_dim, out_dim, transition_kernel_def)
                                                                  
     def __init__(self,
@@ -212,16 +214,40 @@ class ParametricKernel:
 
             apply_map = lambda params, input: (Maps.linear_map_apply(params.map, input), params.noise)
 
+            map_info = map_def['map_info']
+            positive_diagonal = map_info.get('positive_diagonal', False)
+            if positive_diagonal and map_info['conditionning'] != 'diagonal':
+                raise ValueError('positive_diagonal requires diagonal conditioning')
+
             init_map_params = partial(Maps.linear_map_init_params, out_dim=out_dim, 
-                                    conditionning=map_def['map_info']['conditionning'], 
-                                    bias=map_def['map_info']['bias'], 
-                                    range_params=map_def['map_info']['range_params'])
+                                    conditionning=map_info['conditionning'], 
+                                    bias=map_info['bias'], 
+                                    range_params=map_info['range_params'])
 
-            get_random_map_params = lambda key: init_map_params(key, jnp.empty((self.in_dim,)))
+            if positive_diagonal:
+                positive_eps = 1e-6
 
-            format_map_params = partial(Maps.linear_map_format_params, 
-                                        conditionning_func=_conditionnings[map_def['map_info']['conditionning']],
-                                        d=self.out_dim)
+                def get_random_map_params(key):
+                    params = init_map_params(key, jnp.empty((self.in_dim,)))
+                    # Draw effective coefficients from range_params, then store
+                    # their inverse-softplus so formatting recovers that range.
+                    effective = jnp.maximum(params.w - positive_eps, positive_eps)
+                    raw = effective + jnp.log(-jnp.expm1(-effective))
+                    return Maps.LinearMapParams(raw, getattr(params, 'b', None))
+
+                def format_map_params(params):
+                    effective = nn.softplus(params.w) + positive_eps
+                    effective_params = Maps.LinearMapParams(
+                        effective, getattr(params, 'b', None))
+                    return Maps.linear_map_format_params(
+                        effective_params,
+                        conditionning_func=_conditionnings[map_info['conditionning']],
+                        d=self.out_dim)
+            else:
+                get_random_map_params = lambda key: init_map_params(key, jnp.empty((self.in_dim,)))
+                format_map_params = partial(Maps.linear_map_format_params, 
+                                            conditionning_func=_conditionnings[map_info['conditionning']],
+                                            d=self.out_dim)
 
         elif self.map_type == 'nonlinear_analytical':
             apply_map = lambda params, input: (Maps.nonlinear_map_apply(params.map, input), params.noise)

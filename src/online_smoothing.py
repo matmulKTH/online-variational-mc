@@ -496,7 +496,7 @@ def update_elbo_score_gradients(carry_tm1, input_t, **kwargs):
                 
                 
                 
-                num_back_idx = 100
+                num_back_idx = 25
 
                 
                 

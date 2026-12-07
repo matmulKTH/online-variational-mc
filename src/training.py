@@ -87,9 +87,9 @@ def mae_maps(true, guess, model):
     """Interpretable parameter-recovery error, specific to each generative model."""
     if model == 'linear':
         F_t = jnp.asarray(true.transition.map.w)
-        G_t = jnp.asarray(true.emission.map.w)
+        G_t = jax.nn.softplus(jnp.asarray(true.emission.map.w)) + 1e-6
         F_g = jnp.asarray(guess.transition.map.w)
-        G_g = jnp.asarray(guess.emission.map.w)
+        G_g = jax.nn.softplus(jnp.asarray(guess.emission.map.w)) + 1e-6
         return jnp.mean(jnp.abs(F_t - F_g)), jnp.mean(jnp.abs(G_t - G_g))
     elif 'chaotic_rnn' in model:
         eps = 1e-4
@@ -116,7 +116,6 @@ class SVITrainer:
                 optimizer,
                 learning_rate,
                 learning_rate_model,
-                optim_options,
                 num_epochs,
                 seq_length,
                 model,
@@ -125,7 +124,9 @@ class SVITrainer:
                 num_seqs=1,
                 training_mode='offline',
                 elbo_mode='autodiff_on_batch',
-                clip_norm=5):
+                clip_norm=1.0,
+                model_lr_decay=0.8,
+                model_lr_decay_steps=2500):
 
         self.num_epochs = num_epochs
         self.q = q
@@ -219,45 +220,21 @@ class SVITrainer:
 
         self.trainable_params = jax.tree.map(lambda x: x == '', self.frozen_params)
 
-        #%% Create the optimizer shedules
+        if optimizer not in ('adam', 'robbin_monroe'):
+            raise ValueError("optimizer must be 'adam' or 'robbin_monroe'.")
+        if not 0.5 < model_lr_decay <= 1.0:
+            raise ValueError("model_lr_decay must be in (0.5, 1.0] for a Robbins-Monro schedule.")
+        if model_lr_decay_steps <= 0:
+            raise ValueError("model_lr_decay_steps must be positive.")
+        if clip_norm <= 0:
+            raise ValueError("clip_norm must be positive.")
 
-        schedule = None
-
-        if 'linear_sched' in optim_options:
-
-            learning_rate = optax.linear_schedule(learning_rate,
-                                                  end_value=10*learning_rate,
-                                                  transition_begin=2000,
-                                                  transition_steps=num_epochs * (seq_length / self.online_batch_size))
-
-        elif 'warmup_cosine' in optim_options:
-            print('Setting up warmup cosine schedule. Starting at {} and ending at {}.'.format(learning_rate / 10,
-                                                                                               learning_rate))
-
-            learning_rate = optax.warmup_cosine_decay_schedule(
-                                    init_value=learning_rate / 10,
-                                    peak_value=learning_rate,
-                                    warmup_steps=100000,
-                                    decay_steps=seq_length,
-                                    end_value=learning_rate)
-
-
-        elif 'gamma' in optim_options:
-            gamma = float(optim_options.split(',')[-1].split('_')[1])
-            schedule = optax.scale_by_schedule(lambda t: (t+1)**(-gamma))
-
-        else:
-            pass
-
-        base_optimizer = optax.apply_if_finite(getattr(optax, optimizer)(learning_rate),
-                                            max_consecutive_errors=10)
-
-        if schedule is not None:
-            optimizer = optax.chain(base_optimizer, schedule)
-        else:
-            optimizer = base_optimizer
-
-        self.optimizer_phi = base_optimizer
+        # q always uses Adam with its fixed learning rate.
+        phi_tx = optax.chain(
+            optax.clip_by_global_norm(clip_norm),
+            optax.adam(learning_rate),
+        )
+        self.optimizer_phi = optax.apply_if_finite(phi_tx, max_consecutive_errors=10)
 
         #%% Model optimizer
         steps_per_t   = self.num_grad_steps                 # inner updates per time index
@@ -268,12 +245,17 @@ class SVITrainer:
 
         mdl_lr = float(learning_rate_model if learning_rate_model is not None else learning_rate)
 
+        if optimizer == 'robbin_monroe':
+            model_lr = lambda count: mdl_lr / jnp.power(1.0 + count / model_lr_decay_steps, model_lr_decay)
+        else:
+            model_lr = optax.constant_schedule(mdl_lr)
+
         theta_lr_sched = optax.join_schedules(
             schedules=[
-                optax.constant_schedule(0.0),     # warm-up freeze: no θ updates
-                optax.constant_schedule(mdl_lr),   # then train θ at mdl_lr
+                optax.constant_schedule(0.0),  # warm-up freeze: no θ updates
+                model_lr,                      # fixed or Robbins-Monro model LR
             ],
-            boundaries=[freeze_until],            # switch after this many update() calls
+            boundaries=[freeze_until],
         )
 
         base_tx = optax.chain(optax.clip_by_global_norm(clip_norm),

@@ -112,7 +112,8 @@ class Scale:
         if parametrization == 'log_std':
             minval, maxval = -3.0, -2.0  # exp(.) in ~[0.05, 0.14]
         elif parametrization == 'cov_chol':
-            minval, maxval = 0.05, 1.0
+            minval,maxval = 0.01, 0.3
+            #minval, maxval = -1.0, 1.0 Good for rnn
         else:
             minval, maxval = 0.01, 0.1
 

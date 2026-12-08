@@ -32,12 +32,11 @@ For accelerator wheels, see the [JAX installation guide](https://docs.jax.dev/en
 │   ├── variational/                variational families and inference nets
 │   └── utils/                      miscellaneous helpers, real-data loading
 ├── data/AirQualityUCI.csv        UCI Air Quality dataset (real-data experiment)
-├── linear_gaussian.ipynb         linear-Gaussian experiment (Section 6.1)
 ├── chaotic_rnn.ipynb             chaotic-RNN experiment (Section 6.2)
 └── real_data_air_quality.ipynb   real-data air-quality experiment
 ```
 
-All three notebooks use `src.training.SVITrainer` through the same interface with experiment-specific settings.
+All two notebooks use `src.training.SVITrainer` through the same interface with experiment-specific settings.
 
 ## Experiment coverage
 
@@ -45,15 +44,12 @@ Launch Jupyter from the repository root so the notebooks can import `src` and lo
 
 | Notebook | Coverage |
 | --- | --- |
-| [Linear Gaussian](linear_gaussian.ipynb) | One 25,000-step run of the 2D parameter-learning setting from Appendix E.1, with RMCVI parameter MAE and ELBO curves. The main-text Figures 1–3, the Figure 6 baseline comparisons, and the multi-run summaries are outside the scope of this notebook. |
 | [Chaotic RNN](chaotic_rnn.ipynb) | The three panels of Figure 4 through step 50,000, including smoothing on a separate test sequence. The full run was checked against the curves in the published PDF. Set `FINAL_TIMESTEP` to `10_000` for a shorter check. |
-| [Air quality](real_data_air_quality.ipynb) | A reconstruction of the Figure 5 experiment with the implementation choices below. The notebook simulates a CO sensor that keeps sending its last reading and scores one-step-ahead predictions on the five pollutant channels. |
+| [Air quality](real_data_air_quality.ipynb) | Figure 5 experiment with the implementation choices below. The notebook simulates a CO sensor that keeps sending its last reading and scores one-step-ahead predictions on the five pollutant channels. |
 
 ### Air-quality implementation and results
 
-The notebook uses 64-unit networks and 20 particles. Appendix E.3 specifies 32 units. We selected the width by comparing forecast RMSE on this same sequence with a fixed seed. The loader fills naturally missing readings and estimates normalization statistics from the full stream. Forecasts use parameter snapshots from before the target arrives, with this shared, retrospective preprocessing. RMCVI includes the filled readings in its emission likelihood. The LSTM uses a per-row mask for its training loss. Panel (b) scores the filled series for both models, including the 11.9% of forecast targets that were filled.
-
-The outage panel holds the CO reading from step 4600 through step 4699. Both models train on the corrupted stream and treat the held values as measurements. The RMCVI curve uses a backward smoother after fitting the stream, and the dashed LSTM curve shows one-step-ahead predictions. RMCVI's reconstruction RMSE is 0.3011 on the 97 recorded CO targets inside this outage.
+The outage panel holds the CO reading from step 4600 through step 4700. Both models train on the corrupted stream and treat the held values as measurements. The RMCVI curve uses a backward smoother after fitting the stream, and the dashed LSTM curve shows one-step-ahead predictions. RMCVI's reconstruction RMSE is 0.3011 on the 97 recorded CO targets inside this outage.
 
 | Method | Final cumulative forecast RMSE |
 | --- | ---: |

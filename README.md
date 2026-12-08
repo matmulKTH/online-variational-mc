@@ -56,7 +56,6 @@ The outage panel holds the CO reading from step 4600 through step 4700. Both mod
 | RMCVI | 0.4984 |
 | Online LSTM | 0.4952 |
 | OVSMC, bundled reference | 0.5318 |
-| Published RMCVI, approximate endpoint from Figure 5(b) | 0.4864 |
 
 The bundled OVSMC array contains cumulative scores for the filled-series evaluation.
 

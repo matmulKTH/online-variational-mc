@@ -6,7 +6,7 @@ Reference implementation of **RMCVI (Recursive Monte Carlo Variational Inference
 > M. Chagneux, M. Müller, P. Gloaguen, S. Le Corff, J. Olsson
 > [ICML 2026 proceedings](https://proceedings.mlr.press/v306/chagneux26a.html).
 
-This repository contains the JAX implementation of RMCVI, a reproduction of the paper's chaotic-RNN Figure 4, and companion experiments for the linear-Gaussian and air-quality settings.
+This repository contains the JAX implementation of RMCVI, the paper's chaotic-RNN Figure 4, and companion experiments for the linear-Gaussian and air-quality settings.
 
 ## Installation
 
@@ -49,7 +49,7 @@ Launch Jupyter from the repository root so the notebooks can import `src` and lo
 
 ### Air-quality implementation and results
 
-The outage panel holds the CO reading from step 4600 through step 4700. Both models train on the corrupted stream and treat the held values as measurements. The RMCVI curve uses a backward smoother after fitting the stream, and the dashed LSTM curve shows one-step-ahead predictions. RMCVI's reconstruction RMSE is 0.3011 on the 97 recorded CO targets inside this outage.
+The outage panel holds the CO reading from step 4600 through step 4699. Both models train on the corrupted stream and treat the held values as measurements. The RMCVI curve uses a backward smoother after fitting the stream, and the dashed LSTM curve shows one-step-ahead predictions. RMCVI's reconstruction RMSE is 0.3011 on the 97 recorded CO targets inside this outage.
 
 | Method | Final cumulative forecast RMSE |
 | --- | ---: |
